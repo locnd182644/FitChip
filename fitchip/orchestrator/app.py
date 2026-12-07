@@ -20,6 +20,7 @@ Run:  uvicorn fitchip.orchestrator.app:app --reload      (pip install 'fitchip[s
 from __future__ import annotations
 
 import dataclasses
+import os
 import shutil
 import tempfile
 import zipfile
@@ -37,7 +38,12 @@ import fitchip
 from fitchip.core.cal.quant import normalize_quantize
 from fitchip.core.pipeline import Pipeline
 from fitchip.core.selection.engine import SelectionReport
-from fitchip.orchestrator.jobs import InProcessRunner, JobFailure, JobStatus
+from fitchip.orchestrator.jobs import InProcessRunner, JobFailure, JobStatus, QueueFullError
+
+#: Maximum upload size in megabytes. Set via FITCHIP_MAX_UPLOAD_MB env var.
+#: Default 50 MB; 0 means no limit.
+_MAX_UPLOAD_MB_STR = os.environ.get("FITCHIP_MAX_UPLOAD_MB", "50").strip()
+_MAX_FITCHIP_MAX_UPLOAD_MB = int(_MAX_UPLOAD_MB_STR) if _MAX_UPLOAD_MB_STR else 0
 
 app = FastAPI(
     title="FitChip Orchestrator",
@@ -57,7 +63,7 @@ def _safe_filename(filename: str | None) -> str:
 
 
 @app.get("/v1/health")
-def health() -> dict:
+async def health() -> dict:
     return {"status": "ok", "version": fitchip.__version__}
 
 
@@ -78,17 +84,35 @@ def inspect(
     quantize: str | None = Form(None),
 ) -> dict:
     """Fast lane: compatibility + memory report, no compilation."""
-    with tempfile.TemporaryDirectory(prefix="fitchip-inspect-") as tmp:
-        model_path = Path(tmp) / _safe_filename(model.filename)
-        model_path.write_bytes(model.file.read())
-        try:
-            req = _pipeline.build_request(
-                str(model_path), target, quantize=normalize_quantize(quantize)
-            )
-            meta, selection = _pipeline.inspect(req)
-        except (KeyError, ValueError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {"model": meta.to_dict(), "selection": _selection_dict(selection)}
+    # Stream upload to disk in chunks with size limit
+    tmp_dir = tempfile.mkdtemp(prefix="fitchip-inspect-")
+    model_path = Path(tmp_dir) / _safe_filename(model.filename)
+    uploaded = 0
+    chunk_size = 1024 * 1024  # 1 MB chunks
+    try:
+        with open(model_path, "wb") as f:
+            while chunk := model.file.read(chunk_size):
+                uploaded += len(chunk)
+                if _MAX_FITCHIP_MAX_UPLOAD_MB > 0 and _MAX_FITCHIP_MAX_UPLOAD_MB * 1024 * 1024 < uploaded:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Request entity too large: {uploaded // (1024*1024)} MB "
+                        f"exceeds maximum {_MAX_FITCHIP_MAX_UPLOAD_MB} MB",
+                    )
+                f.write(chunk)
+    except HTTPException:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    try:
+        req = _pipeline.build_request(
+            str(model_path), target, quantize=normalize_quantize(quantize)
+        )
+        meta, selection = _pipeline.inspect(req)
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return {"model": meta.to_dict(), "selection": _selection_dict(selection)}
 
 
 @app.post("/v1/compile")
@@ -101,9 +125,25 @@ def compile_model(
 ) -> dict:
     """Slow lane. The MVP waits for the job so the report comes back inline;
     wave 2 returns 202 here and lets clients poll /v1/jobs/{id}."""
+    # Stream upload to disk in chunks with size limit
     job_dir = Path(tempfile.mkdtemp(prefix="fitchip-job-"))
     model_path = job_dir / _safe_filename(model.filename)
-    model_path.write_bytes(model.file.read())
+    uploaded = 0
+    chunk_size = 1024 * 1024  # 1 MB chunks
+    try:
+        with open(model_path, "wb") as f:
+            while chunk := model.file.read(chunk_size):
+                uploaded += len(chunk)
+                if _MAX_FITCHIP_MAX_UPLOAD_MB > 0 and _MAX_FITCHIP_MAX_UPLOAD_MB * 1024 * 1024 < uploaded:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Request entity too large: {uploaded // (1024*1024)} MB "
+                        f"exceeds maximum {_MAX_FITCHIP_MAX_UPLOAD_MB} MB",
+                    )
+                f.write(chunk)
+    except HTTPException:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise
 
     try:
         req = _pipeline.build_request(
@@ -133,7 +173,12 @@ def compile_model(
         _zip_dir(project_dir, zip_path)
         return result.report, zip_path
 
-    job = _runner.submit(job_dir, work)
+    try:
+        job = _runner.submit(job_dir, work)
+    except QueueFullError as exc:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+
     job = _runner.wait(job.id)
     if job.status is JobStatus.FAILED:
         raise HTTPException(status_code=422, detail=job.error)
