@@ -37,6 +37,36 @@ void fill_input(TfLiteTensor* input) {
   std::memset(input->data.raw, 0, input->bytes);
 }
 
+// Prints the first output values. Switches on the tensor's runtime type:
+// a quantized model may still have float32 output (or the reverse).
+void print_output(const TfLiteTensor* output) {
+  switch (output->type) {
+    case kTfLiteInt8:
+      for (size_t i = 0; i < output->bytes && i < 4; ++i) {
+        MicroPrintf("  out[%u] = %d", (unsigned)i, (int)output->data.int8[i]);
+      }
+      break;
+    case kTfLiteUInt8:
+      for (size_t i = 0; i < output->bytes && i < 4; ++i) {
+        MicroPrintf("  out[%u] = %u", (unsigned)i, (unsigned)output->data.uint8[i]);
+      }
+      break;
+    case kTfLiteInt16:
+      for (size_t i = 0; i < output->bytes / sizeof(int16_t) && i < 4; ++i) {
+        MicroPrintf("  out[%u] = %d", (unsigned)i, (int)output->data.i16[i]);
+      }
+      break;
+    case kTfLiteFloat32:
+      for (size_t i = 0; i < output->bytes / sizeof(float) && i < 4; ++i) {
+        MicroPrintf("  out[%u] = %f", (unsigned)i, (double)output->data.f[i]);
+      }
+      break;
+    default:
+      MicroPrintf("  output type %d: printing not implemented", (int)output->type);
+      break;
+  }
+}
+
 }  // namespace
 
 extern "C" void app_main(void) {
@@ -76,15 +106,9 @@ extern "C" void app_main(void) {
     }
     const int64_t elapsed_us = esp_timer_get_time() - t0;
 
-    MicroPrintf("Inference: %lld us | output[0..%d]:", elapsed_us,
-                (int)(output->bytes > 4 ? 3 : output->bytes - 1));
-{% if quantized %}    for (size_t i = 0; i < output->bytes && i < 4; ++i) {
-      MicroPrintf("  [%u] = %d", (unsigned)i, (int)output->data.int8[i]);
-    }
-{% else %}    for (size_t i = 0; i < output->bytes / sizeof(float) && i < 4; ++i) {
-      MicroPrintf("  [%u] = %f", (unsigned)i, (double)output->data.f[i]);
-    }
-{% endif %}
+    print_output(output);
+    MicroPrintf("Inference: %lld us", elapsed_us);
+
     vTaskDelay(pdMS_TO_TICKS(1000));
   }
 }

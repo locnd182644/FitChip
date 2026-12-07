@@ -2,8 +2,10 @@ from pathlib import Path
 
 import pytest
 
+from fitchip.backends.tflm import estimate as est
 from fitchip.backends.tflm.adapter import TflmBackend
 from fitchip.core.cal.backend import CompileRequest, ModelFormat, TargetProfile
+from fitchip.core.inspector import inspect_model
 
 
 @pytest.fixture
@@ -134,3 +136,34 @@ def test_compile_accepts_already_quantized_model(backend, tiny_tflite_int8, tmp_
     result = backend.compile(req, str(tmp_path))
     assert result.success, result.error
     assert result.report["quantized"] is True
+
+
+def test_compile_accepts_int8_model_with_float_io(backend, tiny_tflite_int8_float_io, tmp_path):
+    req = _req(model_path=str(tiny_tflite_int8_float_io), quantization="int8_full",
+               options={"out_dir": str(tmp_path / "out")})
+    result = backend.compile(req, str(tmp_path))
+    assert result.success, result.error
+    assert result.report["quantized"] is True
+
+
+def test_arena_not_shrunk_again_for_int8_model_with_float_io(backend, tiny_tflite_int8_float_io):
+    meta = inspect_model(tiny_tflite_int8_float_io).to_dict()
+    req = _req(model_path=str(tiny_tflite_int8_float_io), quantization="int8_full")
+    # Already INT8: the liveness peak is int8-sized and must not be divided by 4.
+    assert not backend._will_quantize(req, meta)
+    assert backend.estimate(req, meta)["quantized_output"] is True
+    big = {**meta, "intermediate_peak_bytes": 400_000}
+    assert est.estimate_arena_bytes(big, backend._will_quantize(req, big)) == int(
+        400_000 * est.ARENA_OVERHEAD_FACTOR + est.ARENA_FIXED_OVERHEAD_BYTES
+    )
+
+
+def test_main_cc_prints_output_by_runtime_type(backend, tiny_tflite_int8_float_io, tmp_path):
+    req = _req(model_path=str(tiny_tflite_int8_float_io),
+               options={"out_dir": str(tmp_path / "out")})
+    result = backend.compile(req, str(tmp_path))
+    assert result.success, result.error
+    main_cc = (Path(result.artifacts[0]["path"]) / "main/main.cc").read_text()
+    assert "switch (output->type)" in main_cc
+    assert "case kTfLiteInt8:" in main_cc
+    assert "case kTfLiteFloat32:" in main_cc

@@ -27,6 +27,14 @@ def test_int8_model_detected_as_quantized(tiny_tflite_int8):
     assert meta.inputs[0]["dtype"] == "int8"
 
 
+def test_int8_model_with_float_io_detected_as_quantized(tiny_tflite_int8_float_io):
+    # INT8 inside, float32 I/O (TF PTQ default, onnx2tf *_integer_quant.tflite).
+    meta = inspect_model(tiny_tflite_int8_float_io)
+    assert meta.inputs[0]["dtype"] == "float32"
+    assert meta.outputs[0]["dtype"] == "float32"
+    assert meta.is_quantized is True
+
+
 def test_invalid_file_raises_value_error(tmp_path):
     bogus = tmp_path / "bogus.tflite"
     bogus.write_bytes(b"not a flatbuffer")

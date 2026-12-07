@@ -102,9 +102,7 @@ def _inspect(tflite, path: Path, buf: bytes) -> ModelMeta:
     inputs = [tensor_info(graph.Inputs(i)) for i in range(graph.InputsLength())]
     outputs = [tensor_info(graph.Outputs(i)) for i in range(graph.OutputsLength())]
 
-    # int8/uint8 graph inputs are the fingerprint of full-integer quantization.
-    input_dtypes = {i["dtype"] for i in inputs}
-    is_quantized = bool(input_dtypes) and input_dtypes <= {"int8", "uint8", "int16"}
+    is_quantized = _has_quantized_tensors(graph)
 
     peak = _liveness_peak(graph, tensor_bytes, is_constant)
 
@@ -121,6 +119,30 @@ def _inspect(tflite, path: Path, buf: bytes) -> ModelMeta:
         custom_ops=custom_ops,
         warnings=warnings,
     )
+
+
+_QUANT_TYPES = {3, 7, 9}  # UINT8, INT16, INT8
+
+
+def _has_quantized_tensors(graph) -> bool:
+    """True when any tensor (weights or activations) is integer-quantized.
+
+    Graph I/O dtypes alone are not enough: a common export is INT8 inside
+    with float32 inputs/outputs (TF PTQ without `inference_input_type`,
+    onnx2tf `*_integer_quant.tflite`). INT8 tensors only appear in quantized
+    graphs; uint8/int16 also serve as plain data, so they count only when
+    they carry quantization scales.
+    """
+    for i in range(graph.TensorsLength()):
+        t = graph.Tensors(i)
+        if t.Type() not in _QUANT_TYPES:
+            continue
+        if t.Type() == 9:
+            return True
+        q = t.Quantization()
+        if q is not None and q.ScaleLength() > 0:
+            return True
+    return False
 
 
 def _liveness_peak(graph, tensor_bytes, is_constant) -> int:

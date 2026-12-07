@@ -15,10 +15,15 @@ import pytest
 import tflite
 
 
-def build_tiny_tflite(path: Path, opcode: int = None, quantized: bool = False) -> Path:
+def build_tiny_tflite(
+    path: Path, opcode: int = None, quantized: bool = False, float_io: bool = False
+) -> Path:
+    """`float_io` keeps the graph input/output float32 while the weights stay
+    INT8 — the common "INT8 inside, float32 I/O" export (issue #1)."""
     opcode = tflite.BuiltinOperator.ADD if opcode is None else opcode
     b = flatbuffers.Builder(1024)
     dtype = 9 if quantized else 0  # INT8 vs FLOAT32
+    io_dtype = 0 if float_io else dtype
 
     tflite.BufferStart(b)
     empty_buf = tflite.BufferEnd(b)
@@ -28,7 +33,20 @@ def build_tiny_tflite(path: Path, opcode: int = None, quantized: bool = False) -
     tflite.BufferAddData(b, dvec)
     const_buf = tflite.BufferEnd(b)
 
-    def make_tensor(name: str, buffer_idx: int):
+    def make_quant():
+        tflite.QuantizationParametersStartScaleVector(b, 1)
+        b.PrependFloat32(0.5)
+        scale = b.EndVector()
+        tflite.QuantizationParametersStartZeroPointVector(b, 1)
+        b.PrependInt64(0)
+        zero_point = b.EndVector()
+        tflite.QuantizationParametersStart(b)
+        tflite.QuantizationParametersAddScale(b, scale)
+        tflite.QuantizationParametersAddZeroPoint(b, zero_point)
+        return tflite.QuantizationParametersEnd(b)
+
+    def make_tensor(name: str, buffer_idx: int, tensor_dtype: int):
+        quant = make_quant() if tensor_dtype == 9 else None
         nm = b.CreateString(name)
         tflite.TensorStartShapeVector(b, 2)
         b.PrependInt32(4)
@@ -36,14 +54,16 @@ def build_tiny_tflite(path: Path, opcode: int = None, quantized: bool = False) -
         shape = b.EndVector()
         tflite.TensorStart(b)
         tflite.TensorAddShape(b, shape)
-        tflite.TensorAddType(b, dtype)
+        tflite.TensorAddType(b, tensor_dtype)
+        if quant is not None:
+            tflite.TensorAddQuantization(b, quant)
         tflite.TensorAddBuffer(b, buffer_idx)
         tflite.TensorAddName(b, nm)
         return tflite.TensorEnd(b)
 
-    t_in = make_tensor("input", 0)
-    t_const = make_tensor("weights", 1)
-    t_out = make_tensor("output", 0)
+    t_in = make_tensor("input", 0, io_dtype)
+    t_const = make_tensor("weights", 1, dtype)
+    t_out = make_tensor("output", 0, io_dtype)
 
     tflite.OperatorStartInputsVector(b, 2)
     b.PrependInt32(1)
@@ -114,6 +134,11 @@ def tiny_tflite(tmp_path: Path) -> Path:
 @pytest.fixture
 def tiny_tflite_int8(tmp_path: Path) -> Path:
     return build_tiny_tflite(tmp_path / "tiny_int8.tflite", quantized=True)
+
+
+@pytest.fixture
+def tiny_tflite_int8_float_io(tmp_path: Path) -> Path:
+    return build_tiny_tflite(tmp_path / "tiny_int8_fio.tflite", quantized=True, float_io=True)
 
 
 @pytest.fixture
