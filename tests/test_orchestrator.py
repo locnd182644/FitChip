@@ -100,3 +100,31 @@ def test_health_responds_while_compile_runs(client, tiny_tflite):
         health = pool.submit(client.get, "/v1/health")
         assert health.result(timeout=30).status_code == 200
         assert compiling.result(timeout=120).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("filename", "payload"),
+    [
+        ("corrupt.h5", b"not an hdf5 file"),
+        ("truncated.keras", b"PK\x03\x04truncated"),
+        ("corrupt.onnx", b"not an onnx file"),
+        ("corrupt.tflite", b"not a flatbuffer"),
+        ("corrupt.pte", b"not a pte"),
+    ],
+)
+def test_corrupt_model_returns_422_not_500(client, filename, payload):
+    inspect_resp = client.post(
+        "/v1/inspect",
+        files={"model": (filename, payload)},
+        data={"target": "esp32s3"},
+    )
+    assert inspect_resp.status_code == 422, inspect_resp.text
+    assert inspect_resp.json()["detail"]["code"] == "MODEL_INVALID"
+
+    compile_resp = client.post(
+        "/v1/compile",
+        files={"model": (filename, payload)},
+        data={"target": "esp32s3"},
+    )
+    assert compile_resp.status_code == 422, compile_resp.text
+    assert compile_resp.json()["detail"]["code"] == "MODEL_INVALID"

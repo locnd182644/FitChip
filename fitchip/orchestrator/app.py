@@ -34,7 +34,9 @@ except ImportError as exc:  # pragma: no cover
     ) from exc
 
 import fitchip
+from fitchip.core.cal.backend import NormalizedError
 from fitchip.core.cal.quant import normalize_quantize
+from fitchip.core.inspector import ModelInvalidError
 from fitchip.core.pipeline import Pipeline
 from fitchip.core.selection.engine import SelectionReport
 from fitchip.orchestrator.jobs import InProcessRunner, JobFailure, JobStatus
@@ -47,6 +49,13 @@ app = FastAPI(
 
 _pipeline = Pipeline()
 _runner = InProcessRunner()
+
+
+def _error_detail(err: NormalizedError) -> dict:
+    detail: dict = {"code": err.code, "message": err.message, "hints": err.hints}
+    if err.raw:
+        detail["raw"] = err.raw
+    return detail
 
 
 def _safe_filename(filename: str | None) -> str:
@@ -86,6 +95,8 @@ def inspect(
                 str(model_path), target, quantize=normalize_quantize(quantize)
             )
             meta, selection = _pipeline.inspect(req)
+        except ModelInvalidError as exc:
+            raise HTTPException(status_code=422, detail=_error_detail(exc.error)) from exc
         except (KeyError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"model": meta.to_dict(), "selection": _selection_dict(selection)}
@@ -120,14 +131,13 @@ def compile_model(
     def work() -> tuple[dict, Path]:
         try:
             result = _pipeline.compile(req, job_dir / "out")
+        except ModelInvalidError as exc:
+            raise JobFailure(_error_detail(exc.error)) from exc
         except (ValueError, FileNotFoundError) as exc:
             # e.g. weights-only checkpoints rejected by the inspector
             raise JobFailure(str(exc)) from exc
         if not result.success:
-            err = result.error
-            raise JobFailure(
-                {"code": err.code, "message": err.message, "hints": err.hints}
-            )
+            raise JobFailure(_error_detail(result.error))
         project_dir = Path(result.artifacts[0]["path"])
         zip_path = job_dir / f"{project_dir.name}.zip"
         _zip_dir(project_dir, zip_path)

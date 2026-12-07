@@ -13,6 +13,7 @@ import click
 import fitchip
 from fitchip.core.cal.backend import NormalizedError
 from fitchip.core.cal.quant import QUANT_CHOICES, normalize_quantize
+from fitchip.core.inspector import ModelInvalidError
 from fitchip.core.pipeline import Pipeline
 
 
@@ -75,6 +76,9 @@ def compile(model, target, quantize, calibration_data, optimize_for, backend, ou
     # Fast lane first: parse + validate + estimate, so failures are cheap.
     try:
         meta, selection = pipeline.inspect(req)
+    except ModelInvalidError as exc:
+        _fail(exc.error)
+        sys.exit(1)
     except (ValueError, FileNotFoundError) as exc:
         raise click.ClickException(str(exc)) from exc
     _ok(f"Model parsed            {meta.num_ops} ops, {_kb(meta.file_size_bytes)}"
@@ -103,7 +107,13 @@ def compile(model, target, quantize, calibration_data, optimize_for, backend, ou
             f"flash ≈ {est['flash_kb']} KB · {fits} {req.target.display_name}"
             + (" ✓" if fits == "fits" else " ✗"))
 
-    result = pipeline.compile(req, out_dir)
+    try:
+        result = pipeline.compile(req, out_dir)
+    except ModelInvalidError as exc:
+        _fail(exc.error)
+        sys.exit(1)
+    except (ValueError, FileNotFoundError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
     if not result.success:
         _fail(result.error)
         sys.exit(1)
@@ -135,6 +145,9 @@ def inspect(model, target):
 
         req = pipeline.build_request(model_path=model, target_id=target)
         meta, selection = pipeline.inspect(req)
+    except ModelInvalidError as exc:
+        _fail(exc.error)
+        sys.exit(1)
     except (KeyError, ValueError, FileNotFoundError) as exc:
         raise click.ClickException(str(exc)) from exc
     _print_meta(meta)

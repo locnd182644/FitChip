@@ -101,3 +101,53 @@ def test_fail_truncates_huge_raw_logs(capsys):
     err = capsys.readouterr().err
     assert "[…]" in err
     assert len(err) < 5_000
+
+
+def test_cli_corrupt_models_fail_without_traceback(tmp_path):
+    runner = CliRunner()
+    for name, payload in [
+        ("corrupt.h5", b"not hdf5"),
+        ("truncated.keras", b"PK\x03\x04truncated"),
+    ]:
+        bad = tmp_path / name
+        bad.write_bytes(payload)
+
+        inspect_res = runner.invoke(cli, ["inspect", str(bad)])
+        assert inspect_res.exit_code != 0
+        assert "MODEL_INVALID" in inspect_res.output
+        assert "Traceback" not in inspect_res.output
+
+        compile_res = runner.invoke(cli, ["compile", str(bad), "--target", "esp32s3"])
+        assert compile_res.exit_code != 0
+        assert "MODEL_INVALID" in compile_res.output
+        assert "Traceback" not in compile_res.output
+
+
+def test_pipeline_compile_corrupt_model_returns_normalized_error(tmp_path):
+    bad = tmp_path / "corrupt.h5"
+    bad.write_bytes(b"not hdf5")
+    pipeline = Pipeline()
+    req = pipeline.build_request(str(bad), "esp32s3")
+    result = pipeline.compile(req, tmp_path / "out")
+    assert not result.success
+    assert result.error is not None
+    assert result.error.code == "MODEL_INVALID"
+
+
+def test_cli_compile_wraps_pipeline_compile_errors(monkeypatch, tiny_tflite, tmp_path):
+    from fitchip.core.cal.backend import NormalizedError
+    from fitchip.core.inspector import ModelInvalidError
+
+    def boom(self, req, out_dir):
+        raise ModelInvalidError(
+            NormalizedError(code="MODEL_INVALID", message="late failure", raw="raw detail")
+        )
+
+    monkeypatch.setattr(Pipeline, "compile", boom)
+    res = CliRunner().invoke(
+        cli, ["compile", str(tiny_tflite), "--target", "esp32s3", "--out", str(tmp_path / "out")]
+    )
+    assert res.exit_code != 0
+    assert "MODEL_INVALID" in res.output
+    assert "late failure" in res.output
+    assert "Traceback" not in res.output

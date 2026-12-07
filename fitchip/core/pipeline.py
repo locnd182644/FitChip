@@ -13,7 +13,7 @@ from pathlib import Path
 from fitchip.core.cal.backend import CompileRequest, CompileResult, ModelFormat, NormalizedError
 from fitchip.core.cal.registry import BackendRegistry
 from fitchip.core.convert.chain import ConversionError, ConverterChain
-from fitchip.core.inspector.base import ModelMeta, inspect_model
+from fitchip.core.inspector.base import ModelInvalidError, ModelMeta, inspect_model
 from fitchip.core.selection.engine import Candidate, SelectionEngine, SelectionReport
 from fitchip.core.targets import TargetRegistry
 
@@ -33,7 +33,10 @@ class Pipeline:
     def compile(self, req: CompileRequest, out_dir: str | Path) -> CompileResult:
         """The slow lane. Runs in-process for the MVP; wave 2 moves each
         backend into its own ephemeral Docker container behind Celery."""
-        meta = inspect_model(req.model_path, req.model_format)
+        try:
+            meta = inspect_model(req.model_path, req.model_format)
+        except ModelInvalidError as exc:
+            return CompileResult(success=False, error=exc.error)
         selection = self.selector.select(req, meta)
         if not selection.candidates:
             return CompileResult(
@@ -44,7 +47,10 @@ class Pipeline:
         attempts: list[str] = []
         last_result: CompileResult | None = None
         for candidate in selection.candidates:  # best first, remainder = fallback chain
-            result = self._compile_with(candidate, req, meta, Path(out_dir))
+            try:
+                result = self._compile_with(candidate, req, meta, Path(out_dir))
+            except ModelInvalidError as exc:
+                result = CompileResult(success=False, error=exc.error)
             attempts.append(f"{candidate.backend_id}: {'ok' if result.success else 'failed'}")
             result.report.setdefault("selection", _selection_summary(selection))
             result.report["attempts"] = attempts
