@@ -23,7 +23,7 @@ _DEFERRED = (
 
 
 def inspect_keras(path: Path) -> ModelMeta:
-    if zipfile.is_zipfile(path):
+    if path.suffix.lower() == ".keras" or zipfile.is_zipfile(path):
         return _inspect_keras_zip(path)
     return _inspect_h5(path)
 
@@ -47,6 +47,12 @@ def _inspect_h5(path: Path) -> ModelMeta:
     try:
         import h5py
     except ImportError:
+        with path.open("rb") as f:
+            header = f.read(8)
+        if header != b"\x89HDF\r\n\x1a\n":
+            raise ValueError(
+                f"'{path.name}' is not a valid HDF5 file (missing HDF5 header)."
+            ) from None
         return stat_only_meta(
             path,
             ModelFormat.KERAS,

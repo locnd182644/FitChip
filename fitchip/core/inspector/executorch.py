@@ -9,6 +9,7 @@ plan) lands together with the ExecuTorch backend.
 
 from __future__ import annotations
 
+import zipfile
 from pathlib import Path
 
 from fitchip.core.cal.backend import ModelFormat
@@ -24,6 +25,10 @@ def inspect_executorch(path: Path, fmt: ModelFormat) -> ModelMeta:
 
 
 def _inspect_pt2(path: Path) -> ModelMeta:
+    if not zipfile.is_zipfile(path):
+        raise ValueError(
+            f"'{path.name}' is not a valid ExportedProgram (.pt2) archive."
+        )
     try:
         import torch
     except ImportError:

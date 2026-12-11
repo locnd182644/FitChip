@@ -17,6 +17,7 @@ from pathlib import Path
 import streamlit as st
 
 from fitchip.core.cal.quant import QUANT_CHOICES, normalize_quantize
+from fitchip.core.inspector import ModelInvalidError
 from fitchip.core.pipeline import Pipeline
 
 st.set_page_config(page_title="FitChip", page_icon="✨", layout="centered")
@@ -27,6 +28,13 @@ st.caption("Turn a trained ML model into a ready-to-flash C/C++ firmware project
 @st.cache_resource
 def get_pipeline() -> Pipeline:
     return Pipeline()
+
+
+def _fail_invalid_model(exc: ModelInvalidError) -> None:
+    st.error(f"[{exc.error.code}] {exc.error.message}")
+    if exc.error.raw:
+        st.caption(exc.error.raw)
+    st.stop()
 
 
 pipeline = get_pipeline()
@@ -53,7 +61,9 @@ if uploaded is not None:
             str(model_path), target_id, quantize=normalize_quantize(quantize)
         )
         meta, selection = pipeline.inspect(req)
-    except (ValueError, KeyError) as exc:
+    except ModelInvalidError as exc:
+        _fail_invalid_model(exc)
+    except (ValueError, KeyError, FileNotFoundError) as exc:
         st.error(str(exc))
         st.stop()
 
@@ -91,7 +101,13 @@ if uploaded is not None:
         # Slow lane. Synchronous in the MVP; wave 2 submits a Celery job here
         # and polls its status instead.
         with st.spinner("Compiling…"):
-            result = pipeline.compile(req, workdir / "out")
+            try:
+                result = pipeline.compile(req, workdir / "out")
+            except ModelInvalidError as exc:
+                _fail_invalid_model(exc)
+            except (ValueError, FileNotFoundError, OSError) as exc:
+                st.error(str(exc))
+                st.stop()
         if not result.success:
             st.error(f"[{result.error.code}] {result.error.message}")
             for hint in result.error.hints:

@@ -109,18 +109,18 @@ def _onnx_to_tflite(model_path: Path, workspace: Path, req: CompileRequest | Non
     # float32 .tflite (without its source model) has no supported path.
     want_int8 = bool(req and req.quantization == "int8_full")
     kwargs: dict = {}
-    if want_int8:
-        from fitchip.core.convert.calibration import onnx2tf_calibration_arg
-
-        kwargs["output_integer_quantized_tflite"] = True
-        calib = (
-            onnx2tf_calibration_arg(model_path, req.calibration_data)
-            if req.calibration_data
-            else None
-        )
-        if calib:
-            kwargs["custom_input_op_name_np_data_path"] = calib
     try:
+        if want_int8:
+            from fitchip.core.convert.calibration import onnx2tf_calibration_arg
+
+            kwargs["output_integer_quantized_tflite"] = True
+            calib = (
+                onnx2tf_calibration_arg(model_path, req.calibration_data)
+                if req.calibration_data
+                else None
+            )
+            if calib:
+                kwargs["custom_input_op_name_np_data_path"] = calib
         onnx2tf.convert(
             input_onnx_file_path=str(model_path),
             output_folder_path=str(out_dir),
@@ -128,6 +128,8 @@ def _onnx_to_tflite(model_path: Path, workspace: Path, req: CompileRequest | Non
             non_verbose=True,
             **kwargs,
         )
+    except ConversionError:
+        raise
     except Exception as exc:
         raise ConversionError(
             NormalizedError(

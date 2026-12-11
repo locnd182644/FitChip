@@ -6,10 +6,23 @@ ModelMeta, never off the raw model, so backends stay format-agnostic.
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from fitchip.core.cal.backend import ModelFormat
+from fitchip.core.cal.backend import ErrorCode, ModelFormat, NormalizedError
+
+
+class ModelInvalidError(ValueError):
+    """Raised when a model file cannot be parsed or is not a valid model.
+
+    Subclasses ValueError so existing callers catching ValueError keep working,
+    while carrying a NormalizedError (code=MODEL_INVALID) for front-ends.
+    """
+
+    def __init__(self, error: NormalizedError):
+        super().__init__(error.message)
+        self.error = error
 
 
 @dataclass
@@ -57,41 +70,60 @@ def stat_only_meta(
 
 def inspect_model(model_path: str | Path, model_format: ModelFormat | None = None) -> ModelMeta:
     path = Path(model_path)
-    fmt = model_format or ModelFormat.from_path(str(path))
-    if fmt == ModelFormat.SAVED_MODEL and path.is_dir():
-        pass  # SavedModel is a directory; every other format is a single file
-    elif not path.is_file():
-        raise FileNotFoundError(f"Model file not found: {path}")
-    if fmt == ModelFormat.TFLITE:
-        from fitchip.core.inspector.tflite import inspect_tflite
+    fmt: ModelFormat | None = None
+    try:
+        fmt = model_format or ModelFormat.from_path(str(path))
+        if fmt == ModelFormat.SAVED_MODEL and path.is_dir():
+            pass  # SavedModel is a directory; every other format is a single file
+        elif not path.is_file():
+            raise FileNotFoundError(f"Model file not found: {path}")
+        if fmt == ModelFormat.TFLITE:
+            from fitchip.core.inspector.tflite import inspect_tflite
 
-        return inspect_tflite(path)
-    if fmt == ModelFormat.ONNX:
-        from fitchip.core.inspector.onnx import inspect_onnx
+            return inspect_tflite(path)
+        if fmt == ModelFormat.ONNX:
+            from fitchip.core.inspector.onnx import inspect_onnx
 
-        return inspect_onnx(path)
-    if fmt == ModelFormat.KERAS:
-        from fitchip.core.inspector.keras import inspect_keras
+            return inspect_onnx(path)
+        if fmt == ModelFormat.KERAS:
+            from fitchip.core.inspector.keras import inspect_keras
 
-        return inspect_keras(path)
-    if fmt == ModelFormat.SAVED_MODEL:
-        from fitchip.core.inspector.tf_graph import inspect_saved_model
+            return inspect_keras(path)
+        if fmt == ModelFormat.SAVED_MODEL:
+            from fitchip.core.inspector.tf_graph import inspect_saved_model
 
-        return inspect_saved_model(path)
-    if fmt == ModelFormat.PYTORCH:
-        from fitchip.core.inspector.pytorch import inspect_torchscript
+            return inspect_saved_model(path)
+        if fmt == ModelFormat.PYTORCH:
+            from fitchip.core.inspector.pytorch import inspect_torchscript
 
-        return inspect_torchscript(path)
-    if fmt in (ModelFormat.PT2, ModelFormat.PTE):
-        from fitchip.core.inspector.executorch import inspect_executorch
+            return inspect_torchscript(path)
+        if fmt in (ModelFormat.PT2, ModelFormat.PTE):
+            from fitchip.core.inspector.executorch import inspect_executorch
 
-        return inspect_executorch(path, fmt)
-    if fmt == ModelFormat.CKPT:
-        raise ValueError(
-            f"'{path.name}' is a training checkpoint — it contains weights but no "
-            "computation graph, so it cannot be compiled directly. Re-export the "
-            "full model from your training code: Keras → model.save('model.h5') "
-            "or tf.saved_model.save(...); PyTorch → torch.export.save(...) (.pt2) "
-            "or torch.onnx.export(...) (.onnx)."
-        )
-    raise ValueError(f"Inspection for '{fmt.value}' models is not supported.")
+            return inspect_executorch(path, fmt)
+        if fmt == ModelFormat.CKPT:
+            raise ValueError(
+                f"'{path.name}' is a training checkpoint — it contains weights but no "
+                "computation graph, so it cannot be compiled directly. Re-export the "
+                "full model from your training code: Keras → model.save('model.h5') "
+                "or tf.saved_model.save(...); PyTorch → torch.export.save(...) (.pt2) "
+                "or torch.onnx.export(...) (.onnx)."
+            )
+        raise ValueError(f"Inspection for '{fmt.value}' models is not supported.")
+    except (FileNotFoundError, ModelInvalidError):
+        raise
+    except Exception as exc:
+        if isinstance(exc, ValueError) and not isinstance(
+            exc, (json.JSONDecodeError, UnicodeDecodeError)
+        ):
+            raise ModelInvalidError(
+                NormalizedError(code=ErrorCode.MODEL_INVALID, message=str(exc))
+            ) from exc
+        label = fmt.value if fmt else (path.suffix.lstrip(".") or "model")
+        raise ModelInvalidError(
+            NormalizedError(
+                code=ErrorCode.MODEL_INVALID,
+                message=f"'{path.name}' is not a valid {label} model.",
+                raw=str(exc),
+            )
+        ) from exc

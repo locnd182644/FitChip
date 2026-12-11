@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from fitchip.core.cal.backend import ModelFormat
-from fitchip.core.convert.chain import ConverterChain
+from fitchip.core.cal.backend import CompileRequest, ErrorCode, ModelFormat, TargetProfile
+from fitchip.core.convert.chain import ConversionError, ConverterChain
 from fitchip.core.convert.tf_convert import _load_keras_model
 
 
@@ -70,3 +70,32 @@ def test_legacy_h5_original_error_when_both_loaders_fail(monkeypatch, tmp_path):
     )
     with pytest.raises(ValueError, match="TFOpLambda"):  # not the RuntimeError
         _load_keras_model(_keras3_like_tf(), tmp_path / "legacy.h5")
+
+
+def test_onnx2tf_calibration_failure_raises_conversion_error(monkeypatch, tmp_path):
+    # Regression for #2: onnx2tf_calibration_arg() loads the ONNX model before
+    # calling onnx2tf.convert(); a corrupt model must surface as ConversionError,
+    # never as a raw protobuf/onnx exception.
+    corrupt_onnx = tmp_path / "corrupt.onnx"
+    corrupt_onnx.write_bytes(b"not an onnx model")
+    calib = tmp_path / "samples.npy"
+    calib.write_bytes(b"dummy")
+
+    monkeypatch.setitem(sys.modules, "onnx2tf", SimpleNamespace(convert=lambda **kw: None))
+    req = CompileRequest(
+        model_path=str(corrupt_onnx),
+        model_format=ModelFormat.ONNX,
+        target=TargetProfile(
+            id="esp32s3", display_name="ESP32-S3", isa="xtensa-lx7",
+            ram_kb=512, flash_kb=8192, has_os=False,
+        ),
+        quantization="int8_full",
+        calibration_data=str(calib),
+    )
+
+    with pytest.raises(ConversionError) as exc_info:
+        ConverterChain().convert(
+            corrupt_onnx, ModelFormat.ONNX, ModelFormat.TFLITE, tmp_path, req
+        )
+    assert exc_info.value.error.code == ErrorCode.CONVERT_FAIL
+    assert exc_info.value.error.raw
