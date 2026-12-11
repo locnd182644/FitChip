@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from fitchip.orchestrator.jobs import InProcessRunner, JobFailure, JobStatus
+from fitchip.orchestrator.jobs import InProcessRunner, JobFailure, JobStatus, QueueFullError
 
 
 def _make_job_dir(tmp_path: Path, name: str) -> Path:
@@ -89,3 +89,29 @@ def test_ttl_never_purges_running_jobs(tmp_path):
     assert job_dir.exists()
     release.set()
     assert runner.wait(job.id).status is JobStatus.DONE
+
+
+def test_max_queued_unbounded_by_default(tmp_path):
+    """Default max_queued=None means no bound; submit should always succeed."""
+    runner = InProcessRunner()
+    job_dir = _make_job_dir(tmp_path, "job1")
+    job = runner.submit(job_dir, lambda: _ok_work(job_dir))
+    assert job is not None
+    assert runner.get(job.id) is job
+
+
+def test_max_queued_bound_rejects_when_full(tmp_path):
+    """When FITCHIP_MAX_QUEUED is set, submit raises QueueFullError when limit reached."""
+    runner = InProcessRunner(max_queued=2)
+    job_dir1 = _make_job_dir(tmp_path, "job1")
+    job_dir2 = _make_job_dir(tmp_path, "job2")
+    job_dir3 = _make_job_dir(tmp_path, "job3")
+
+    job1 = runner.submit(job_dir1, lambda: _ok_work(job_dir1))
+    job2 = runner.submit(job_dir2, lambda: _ok_work(job_dir2))
+    # Third submit should raise QueueFullError
+    with pytest.raises(QueueFullError):
+        runner.submit(job_dir3, lambda: _ok_work(job_dir3))
+    # job1 and job2 should be accessible
+    assert runner.get(job1.id) is job1
+    assert runner.get(job2.id) is job2

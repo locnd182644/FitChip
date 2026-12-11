@@ -58,6 +58,30 @@ class Job:
 JobWork = Callable[[], tuple[dict, Path]]
 
 
+class QueueFullError(RuntimeError):
+    """Raised when InProcessRunner's job queue is full and submit() can't accept more jobs."""
+
+
+#: Maximum number of concurrent+queued jobs allowed in the runner.
+#: Default None (unbounded); set via FITCHIP_MAX_QUEUED environment variable.
+DEFAULT_MAX_QUEUED: int | None = None  # set later from env below
+
+
+def _parse_max_queued() -> int | None:
+    """Parse FITCHIP_MAX_QUEUED env var; returns None for unbounded."""
+    val = os.environ.get("FITCHIP_MAX_QUEUED")
+    if val is None or val == "":
+        return None
+    try:
+        n = int(val)
+        return n if n > 0 else None
+    except ValueError:
+        return None
+
+
+DEFAULT_MAX_QUEUED = _parse_max_queued()
+
+
 class JobRunner(Protocol):
     """The execution seam between the API and the compile work."""
 
@@ -76,6 +100,7 @@ class InProcessRunner:
     """MVP runner: one worker thread, jobs kept in memory until they expire."""
 
     ttl_s: int = DEFAULT_JOB_TTL_S
+    max_queued: int | None = DEFAULT_MAX_QUEUED
     _jobs: dict[str, Job] = field(default_factory=dict)
     _futures: dict[str, Future] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -89,6 +114,11 @@ class InProcessRunner:
         job = Job(id=uuid.uuid4().hex, dir=job_dir, created_at=time.time())
         with self._lock:
             self._purge_expired()
+            if self.max_queued is not None and len(self._jobs) >= self.max_queued:
+                raise QueueFullError(
+                    f"Job queue full: {self.max_queued} jobs active/queued, "
+                    f"rejecting new submission"
+                )
             self._jobs[job.id] = job
             self._futures[job.id] = self._executor.submit(self._run, job, work)
         return job
