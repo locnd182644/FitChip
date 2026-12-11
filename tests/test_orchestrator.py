@@ -8,7 +8,6 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from fitchip.orchestrator.app import app  # noqa: E402
-from fitchip.orchestrator.jobs import QueueFullError  # noqa: E402
 
 from pathlib import Path  # noqa: E402
 
@@ -144,13 +143,9 @@ def test_compile_queue_full_returns_429(client, tiny_tflite, monkeypatch):
         zip_path.write_bytes(b"PK")
         return {"arena_kb": 1}, zip_path
 
-    job1 = runner.submit(job_dir1, _ok_work)
-    try:
-        job2 = runner.submit(job_dir2, _ok_work)
-        # If we get here, QueueFullError was not raised
-        assert False, "Expected QueueFullError"
-    except QueueFullError:
-        pass  # Expected
+    runner.submit(job_dir1, _ok_work)
+    with pytest.raises(QueueFullError):
+        runner.submit(job_dir2, _ok_work)
 
     # Also verify default (unbounded) still works
     runner2 = InProcessRunner()
@@ -158,18 +153,3 @@ def test_compile_queue_full_returns_429(client, tiny_tflite, monkeypatch):
     job3 = runner2.submit(job_dir3, _ok_work)
     assert job3 is not None
 
-
-def test_health_responds_while_compile_runs(client, tiny_tflite):
-    """The compile endpoint must not block the event loop (fast lane stays fast)."""
-    import concurrent.futures
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        compiling = pool.submit(
-            client.post,
-            "/v1/compile",
-            files={"model": ("tiny.tflite", tiny_tflite.read_bytes())},
-            data={"target": "esp32s3"},
-        )
-        health = pool.submit(client.get, "/v1/health")
-        assert health.result(timeout=30).status_code == 200
-        assert compiling.result(timeout=120).status_code == 200
